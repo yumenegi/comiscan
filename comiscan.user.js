@@ -4,7 +4,7 @@
 // @description  Scan your X following page for artists announcing Comiket participation
 // @description:ja フォロー一覧をスキャンして、コミケ参加を告知しているアーティストを探します
 // @namespace    comiscan
-// @version      2.2
+// @version      2.3
 // @match        https://x.com/*
 // @match        https://twitter.com/*
 // @run-at       document-start
@@ -32,18 +32,37 @@
   // normalizing it globally would break words like コミックマーケット.
   const DASHES = /[‐‑‒–—―−﹣]/g;
 
+  // Decoration people put around the block: 西1【は-44ab】 / 東7"F-37a" / 東1-サ55b
+  const OPEN = String.raw`[\s"'“”「『【\[(*・-]*`;
+  const CLOSE = String.raw`[\s"'“”」』ー-]*`;
+
   const SPACE_RE = new RegExp(
     String.raw`(?:(?<![A-Za-z])(?<hall_en>East|West|South)\s*|(?<hall>[東西南])\s*)` +
-      String.raw`(?:\d{1,2}\s*(?:ホール)?\s*)?` + //     optional hall number: 東7 / 東7ホール
+      String.raw`(?:\d{1,2}\s*(?:ホール)?)?` + OPEN + // optional hall number: 東7 / 東7ホール
       String.raw`(?<block>[ぁ-ゖァ-ヺ]|[A-Za-z]{1,2})` + // block: あ / ア / A / (en) Ki
-      String.raw`\s*[-ー]?\s*` +
+      CLOSE +
       String.raw`(?<num>\d{1,2})(?!\d)` +
       String.raw`(?<side>[abAB]{1,2}(?![A-Za-z]))?`,
     "gi",
   );
 
+  // No hall given: 3日目コ06a / C109火曜日r-25b. Only trusted with an a/b side and
+  // directly after a day or event, since "あ-02ab" alone could be any event.
+  const BARE_SPACE_RE = new RegExp(
+    String.raw`(?<![A-Za-z])(?<block>[ぁ-ゖァ-ヺA-Wa-t])` + CLOSE +
+      String.raw`(?<num>\d{1,2})(?<side>[abAB]{1,2})(?![A-Za-z])`,
+    "g",
+  );
+  const BARE_LEAD_RE = new RegExp(
+    String.raw`(?:日目|曜日?|\([月火水木金土日]\)|(?:29|30|31)日?|(?:^|[\s\d/,、])[月火水木金土日]` +
+      String.raw`|(?<![A-Za-z0-9])CM?\s*\d{3}|[冬夏]コミ(?:ケ)?|コミケ\s*(?:\d{3})?)` + OPEN + "$",
+    "i",
+  );
+  const OTHER_EVENT_RE = /コミティア|COMITIA|例大祭|(?<![A-Za-z])M3(?![A-Za-z0-9])/i;
+
+  const KANJI_DAY = { 一: 1, 二: 2, 三: 3, 四: 4 };
   const DAY_RE =
-    /(?<!\d)(?<n>[1-4])\s*日目|(?<wd>[月火水木金土日])曜日?|\((?<wd2>[月火水木金土日])\)|\bDay\s*(?<n2>[1-4])\b/gi;
+    /(?<!\d)(?<n>[1-4])\s*日目|(?<kn>[一二三四])日目|(?<![\d/月])(?:(?<date>29|30|31)日|12\s*[/月]\s*(?<date2>29|30|31)(?!\d))|(?<wd>[月火水木金土日])曜日?|\((?<wd2>[月火水木金土日])\)|\bDay\s*(?<n2>[1-4])\b/gi;
 
   const EVENT_RE = /(?<![A-Za-z0-9])(?:C|CM|コミケ|コミックマーケット|comiket)\s*(?<num>\d{3})(?!\d)/gi;
 
@@ -58,7 +77,15 @@
   // NFKC: full-width ＡＢ１２ → AB12, half-width ｱ → ア, （ → (, － → -
   const normalize = (text) => (text || "").normalize("NFKC").replace(DASHES, "-");
 
-  const dayLabel = (g) => (g.n || g.n2 ? `${g.n || g.n2}日目` : `${g.wd || g.wd2}曜`);
+  function dayLabel(g) {
+    const n = g.n || g.n2 || KANJI_DAY[g.kn];
+    if (n) return `${n}日目`;
+    const date = g.date || g.date2;
+    return date ? `${date}日` : `${g.wd || g.wd2}曜`;
+  }
+
+  // Which hall a block belongs to when only the block is written.
+  const hallOfBlock = (b) => (/[ァ-ヺA-Z]/.test(b) ? "東" : /[ぁ-ゖ]/.test(b) ? "西" : "南");
 
   function nearestDay(days, pos) {
     let best = null;
@@ -73,9 +100,19 @@
   function parseField(text, field) {
     const norm = normalize(text);
     const days = [...norm.matchAll(DAY_RE)];
-    const spaces = [...norm.matchAll(SPACE_RE)].map((m) => {
+    const found = [...norm.matchAll(SPACE_RE)];
+    const events = new Set([...norm.matchAll(EVENT_RE)].map((m) => Number(m.groups.num)));
+    const seasons = new Set([...norm.matchAll(SEASON_RE)].map((m) => m.groups.season));
+    if (events.size || seasons.size || !OTHER_EVENT_RE.test(norm)) {
+      const withHall = [...found];
+      for (const m of norm.matchAll(BARE_SPACE_RE)) {
+        const overlaps = withHall.some((f) => m.index < f.index + f[0].length && f.index < m.index + m[0].length);
+        if (!overlaps && BARE_LEAD_RE.test(norm.slice(0, m.index))) found.push(m);
+      }
+    }
+    const spaces = found.map((m) => {
       const g = m.groups;
-      const hall = g.hall || HALL_EN[g.hall_en.toLowerCase()];
+      const hall = g.hall || HALL_EN[g.hall_en?.toLowerCase()] || hallOfBlock(g.block);
       let block = g.block;
       // East halls use uppercase letter blocks, South halls lowercase (南a〜t)
       if (block.length === 1 && /[A-Za-z]/.test(block)) {
@@ -89,8 +126,6 @@
         label: `${hall}${block}-${String(num).padStart(2, "0")}${side}`,
       };
     });
-    const events = new Set([...norm.matchAll(EVENT_RE)].map((m) => Number(m.groups.num)));
-    const seasons = new Set([...norm.matchAll(SEASON_RE)].map((m) => m.groups.season));
     return { norm, days, spaces, events, seasons };
   }
 

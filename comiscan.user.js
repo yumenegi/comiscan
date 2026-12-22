@@ -4,7 +4,7 @@
 // @description  Scan your X following page for artists announcing Comiket participation
 // @description:ja フォロー一覧をスキャンして、コミケ参加を告知しているアーティストを探します
 // @namespace    comiscan
-// @version      2.1
+// @version      2.2
 // @match        https://x.com/*
 // @match        https://twitter.com/*
 // @run-at       document-start
@@ -176,7 +176,7 @@
     render();
   }
 
-  const users = new Map(); // lowercase handle -> {screen_name, name, location, description, src}
+  const users = new Map(); // lowercase handle -> {screen_name, name, location, description, following, src}
 
   // 1) X's own API responses for the following timeline: full profile incl. location.
   // `pending` counts following-list requests still in flight, so the scanner
@@ -250,11 +250,13 @@
     const screen_name = C.screen_name ?? L.screen_name;
     if (!screen_name) return;
     const loc = u.location;
+    const known = users.get(screen_name.toLowerCase());
     users.set(screen_name.toLowerCase(), {
       screen_name,
       name: C.name ?? L.name ?? "",
       location: (loc && typeof loc === "object" ? loc.location : loc) ?? L.location ?? "",
       description: expandUrls(u.profile_bio?.description ?? L.description ?? "", L.entities?.description?.urls),
+      following: u.relationship_perspectives?.following ?? L.following ?? known?.following,
       src: "api",
     });
   }
@@ -286,7 +288,10 @@
       }
       if (!handle || users.has(handle.toLowerCase())) return;
       const bio = textOf(cell.querySelector('[data-testid="UserDescription"]'));
-      users.set(handle.toLowerCase(), { screen_name: handle, name, location: "", description: bio, src: "dom" });
+      // "Who to follow" suggestions are user cells too; the button tells them apart.
+      const following = cell.querySelector('[data-testid$="-unfollow"]') ? true
+        : cell.querySelector('[data-testid$="-follow"]') ? false : undefined;
+      users.set(handle.toLowerCase(), { screen_name: handle, name, location: "", description: bio, following, src: "dom" });
       added++;
     });
     return added;
@@ -302,6 +307,9 @@
       stop: "Stop",
       copyCsv: "Copy CSV",
       downloadCsv: "Download CSV",
+      downloadAll: "Download all following",
+      downloadAllTitle: "Every account you follow that the scan has seen, not just Comiket matches",
+      nothingYet: "Scan first",
       copied: "Copied ✓",
       copyFailed: "Copy failed",
       idle: "Idle",
@@ -319,6 +327,9 @@
       stop: "停止",
       copyCsv: "CSVをコピー",
       downloadCsv: "CSVをダウンロード",
+      downloadAll: "フォロー中を全件ダウンロード",
+      downloadAllTitle: "コミケ参加者だけでなく、スキャンで確認したフォロー中の全アカウント",
+      nothingYet: "先にスキャンしてください",
       copied: "コピーしました ✓",
       copyFailed: "コピー失敗",
       idle: "待機中",
@@ -393,10 +404,26 @@
     ].join("\n");
   }
 
-  function download() {
+  // Every followed account seen so far, in the order X lists them.
+  function followingCSV() {
+    const rows = [...users.values()].filter((u) => u.following !== false);
+    if (!rows.length) return null;
+    return ["handle,name,location,bio,url",
+      ...rows.map((u) => [u.screen_name, u.name, u.location, u.description, `https://x.com/${u.screen_name}`]
+        .map(csvEsc).join(",")),
+    ].join("\n");
+  }
+
+  function downloadAll(btn) {
+    const csv = followingCSV();
+    if (csv) saveCsv(csv, "following.csv");
+    else flash(btn, t().nothingYet);
+  }
+
+  function saveCsv(csv, filename) {
     const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob(["﻿" + toCSV(lastRows)], { type: "text/csv;charset=utf-8" }));
-    a.download = `c${event}_artists.csv`;
+    a.href = URL.createObjectURL(new Blob(["﻿" + csv], { type: "text/csv;charset=utf-8" }));
+    a.download = filename;
     document.body.append(a);
     a.click();
     a.remove();
@@ -433,7 +460,7 @@
 
   function button(label, onClick) {
     const b = el("button",
-      "font:inherit;padding:3px 10px;margin-right:4px;border-radius:999px;cursor:pointer;" +
+      "font:inherit;padding:3px 10px;margin:0 4px 4px 0;border-radius:999px;cursor:pointer;" +
       "border:1px solid #536471;background:transparent;color:#fff", label);
     b.onclick = () => onClick(b);
     return b;
@@ -464,6 +491,8 @@
       "cursor:pointer;border:1px solid #536471;background:transparent;color:#8899a6", t().langToggle);
     langBtn.title = t().langTitle;
     langBtn.onclick = toggleLang;
+    const allBtn = button(t().downloadAll, downloadAll);
+    allBtn.title = t().downloadAllTitle;
     listEl = el("div");
     panel = el("div",
       "position:fixed;top:12px;right:12px;z-index:99999;width:380px;max-height:80vh;" +
@@ -473,7 +502,8 @@
       button(t().scan, run),
       button(t().stop, () => { running = false; }),
       button(t().copyCsv, copyCsv),
-      button(t().downloadCsv, download),
+      button(t().downloadCsv, () => saveCsv(toCSV(lastRows), `c${event}_artists.csv`)),
+      allBtn,
       statusEl,
       listEl,
     );

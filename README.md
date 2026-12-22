@@ -32,6 +32,7 @@ The panel follows your browser language by default. Use the **日本語 / Englis
 ![Set Number](assets/set.png)
 3. Click scan and wait!
 ![Scan](assets/scan.png)
+4. **Download CSV** saves the Comiket matches. **Download all following** saves every account you follow (handle, name, location, bio, link), whether or not they mention Comiket. Let the scan finish first, since it only includes accounts the scan has seen.
 
 ---
 
@@ -57,3 +58,4 @@ ComiScanは、X（旧Twitter）のフォロー一覧を自動でスクロール�
 ![回数を入力](assets/set.png)
 3. 「スキャン」をクリックして待ちます！
 ![スキャン](assets/scan-ja.png)
+4. **CSVをダウンロード** はコミケ参加者のみ、**フォロー中を全件ダウンロード** はコミケへの言及に関係なくフォロー中の全アカウント（ID、名前、場所、自己紹介、リンク）を保存します。スキャンで確認したアカウントだけが対象なので、完了してから押してください。
